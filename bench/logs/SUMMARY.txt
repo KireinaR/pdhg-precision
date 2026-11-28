@@ -1,0 +1,10 @@
+# Source: bench/logs/*. ms_per_iter = iter_seconds / iterations * 1000 (only computed column).
+# Machine: NVIDIA GeForce RTX 3050 Laptop GPU (4 GB), AMD Ryzen 7 7435HS
+log                    instance  device precision iterations converged iter_seconds check_seconds ms_per_iter
+02_standata_cpu.txt    standata  cpu    fp64           32704       yes        0.181         0.008      0.0055
+03_standata_gpu.txt    standata  gpu    fp64           32704       yes        1.289         0.062      0.0394
+04_rail_gpu_fp32.txt   rail4284  gpu    fp32            6400        no    11.226500      8.595327      1.7541
+04_rail_gpu_mixed.txt  rail4284  gpu    mixed           6400        no    25.754045     18.318406      4.0241
+04_rail_gpu_fp64.txt   rail4284  gpu    fp64            6400        no    25.169502     17.347258      3.9327
+05_rail_cpu_fp64.txt   rail4284  cpu    fp64             640        no    24.855515      0.124875     38.8367
+05_rail_cpu_fp32.txt   rail4284  cpu    fp32             640        no    19.114513      0.115854     29.8664

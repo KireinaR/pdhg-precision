@@ -1,0 +1,7 @@
+# rail4284 long GPU runs (bench/logs/11_rail_long_gpu_*.txt), --tol 1e-4 --max-iter 200000 --check-every 640
+# worst = max(pres, dres, gap), same definition as tools/run_experiments.py; ms_per_iter = iter_seconds / iters * 1000
+# GPU: NVIDIA GeForce RTX 3050 Laptop GPU
+precision converged iterations restarts         worst (which) iter_seconds ms_per_iter
+fp32          false     200000       18  3.554339e-03     gap   599.881621      2.9994
+mixed         false     200000       18  3.551024e-03     gap   930.923159      4.6546
+fp64          false     200000       18  3.551024e-03     gap   932.406707      4.6620

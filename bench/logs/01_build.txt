@@ -1,0 +1,21 @@
+﻿cmd : 'vswhere.exe' is not recognized as an internal or external command,
+At line:1 char:302
++ ... tch {} } }; cmd /c "call `"C:\Program Files (x86)\Microsoft Visual St ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: ('vswhere.exe' i...ternal command,:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+operable program or batch file.
+**********************************************************************
+** Visual Studio 2026 Developer Command Prompt v18.0
+** Copyright (c) 2026 Microsoft Corporation
+**********************************************************************
+[vcvarsall.bat] Environment initialized for: 'x64'
+[1/6] Building CXX object CMakeFiles\gpu-pdhg.dir\src\cpu\main.cpp.obj
+[2/6] Linking CXX executable gpu-pdhg.exe
+[3/6] Building CXX object CMakeFiles\test_core.dir\tests\test_core.cpp.obj
+[4/6] Linking CXX executable test_core.exe
+[5/6] Building CUDA object CMakeFiles\gpu-pdhg-cuda.dir\src\gpu\main_cuda.cu.obj
+main_cuda.cu
+tmpxft_00006494_00000000-7_main_cuda.cudafe1.cpp
+[6/6] Linking CUDA executable gpu-pdhg-cuda.exe

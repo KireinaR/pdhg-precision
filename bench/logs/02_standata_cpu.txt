@@ -1,0 +1,5 @@
+standata  m=479 n=1075 nnz=3151  precision=fp64 tol=1.0e-06
+converged after 32704 iterations (14 restarts)
+residuals (fp64, original problem): primal 9.54e-09  dual 7.95e-07  gap 2.18e-07
+objective 1257.699169
+time: iterations 0.181s  checks 0.008s  setup 0.002s
