@@ -1,0 +1,27 @@
+cff-version: 1.2.0
+message: "If you use this software or its results, please cite the paper below."
+title: "pdhg-precision: restarted PDHG LP solver with fp64, fp32 and mixed precision"
+type: software
+authors:
+  - family-names: Mukherjee
+    given-names: Ujaan
+    email: ujaanm.dev@gmail.com
+repository-code: "https://github.com/KireinaR/pdhg-precision"
+license: MIT
+date-released: "2026-11-29"
+keywords:
+  - linear programming
+  - high performance computing
+  - PDHG
+  - mixed precision
+  - CUDA
+  - GPU
+preferred-citation:
+  type: article
+  title: "Accuracy Limits of fp32 and Mixed Precision in Restarted PDHG for Linear Programming"
+  authors:
+    - family-names: Mukherjee
+      given-names: Ujaan
+      email: ujaanm.dev@gmail.com
+  year: 2026
+  url: "https://github.com/KireinaR/pdhg-precision/blob/main/paper/main.pdf"
