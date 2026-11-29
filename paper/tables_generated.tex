@@ -1,0 +1,28 @@
+% tab_instances
+sctest & 10 & 6 & 29 \\
+israel & 174 & 142 & 2269 \\
+bandm & 305 & 472 & 2494 \\
+etamacro & 617 & 688 & 2626 \\
+standata & 479 & 1075 & 3151 \\
+scrs8 & 490 & 1169 & 3182 \\
+standmps & 587 & 1075 & 3799 \\
+shell & 903 & 1775 & 3923 \\
+stair & 444 & 473 & 3962 \\
+25fv47 & 821 & 1571 & 10400 \\
+% tab_results
+sctest & 192 & 192 & 192 & 384 & 384 & 384 & 448 & 512 & $\times$\,8.8e-8 \\
+israel & 20096 & 20096 & 20096 & 56320 & 56320 & 56128 & 60992 & 61184 & 73920 \\
+bandm & 31936 & 31936 & 31936 & $\times$\,1.1e-5 & $\times$\,1.1e-5 & $\times$\,1.2e-5 & $\times$\,1.1e-5 & $\times$\,1.1e-5 & $\times$\,1.2e-5 \\
+etamacro & 7872 & 7872 & 6976 & $\times$\,1.2e-5 & $\times$\,1.2e-5 & $\times$\,4.7e-5 & $\times$\,1.2e-5 & $\times$\,1.2e-5 & $\times$\,4.7e-5 \\
+standata & 14016 & 14016 & 14016 & 24576 & 24576 & $\times$\,2.8e-5 & 30784 & 30784 & $\times$\,2.8e-5 \\
+scrs8 & 256128 & 255936 & $\times$\,4.4e-4 & $\times$\,4.0e-4 & $\times$\,4.0e-4 & $\times$\,4.4e-4 & $\times$\,4.0e-4 & $\times$\,4.0e-4 & $\times$\,4.4e-4 \\
+standmps & 15808 & 15808 & 15808 & 104384 & 104384 & 128576 & 117184 & 116736 & $\times$\,5.2e-5 \\
+shell & 19520 & 19520 & 19520 & 294208 & 294208 & 293248 & $\times$\,1.3e-8 & $\times$\,1.3e-8 & $\times$\,4.2e-7 \\
+stair & $\times$\,4.9e-4 & $\times$\,4.9e-4 & $\times$\,4.8e-4 & $\times$\,4.9e-4 & $\times$\,4.9e-4 & $\times$\,4.8e-4 & $\times$\,4.9e-4 & $\times$\,4.9e-4 & $\times$\,4.8e-4 \\
+25fv47 & 40064 & 40064 & 40064 & $\times$\,4.7e-6 & $\times$\,4.7e-6 & $\times$\,4.6e-6 & $\times$\,4.7e-6 & $\times$\,4.7e-6 & $\times$\,4.6e-6 \\
+% rail
+gpu fp32 iters=200000 ms=2.999 worst=3.55e-03
+gpu fp64 iters=200000 ms=4.662 worst=3.55e-03
+gpu mixed iters=200000 ms=4.655 worst=3.55e-03
+cpu fp32 iters=640 ms=23.664 worst=7.26e-01
+cpu fp64 iters=640 ms=31.284 worst=7.26e-01

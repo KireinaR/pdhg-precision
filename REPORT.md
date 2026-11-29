@@ -2,6 +2,8 @@
 
 Ujaan Mukherjee — B.Tech CSE, IEM Kolkata.
 
+> **Note.** This is the original project report. The [paper](paper/main.pdf) supersedes it. The paper repeats the accuracy runs over 20 permutations, predicts the accuracy limits of fp32 and mixed precision, and corrects some claims in this report. The main correction: mixed precision also levels off, at 3e-9 to 9e-9, just below the 1e-8 target.
+
 ## 1. Abstract
 
 I measured how fp32, fp64 and mixed precision change the accuracy and speed of restarted PDHG on one consumer laptop. I ran a simple solver on ten [Netlib](https://www.netlib.org/lp/) instances and on [*rail4284*](https://sparse.tamu.edu/Mittelmann/rail4284), and I graded every run in fp64 on the original data. At a tolerance of 1e-8, fp32 stalled on three of four instances, but mixed precision reached 1e-8 on all four. On *rail4284*, the GPU was 7.9× faster than one CPU core in fp32 and 6.7× faster in fp64. Mixed precision gave no speed benefit on this GPU, because its vector traffic and arithmetic stay in double. The main limitation is scope: one GPU, one CPU core and one large instance, which did not reach 1e-4 in 200,000 iterations.
@@ -33,7 +35,7 @@ x⁺ = max(0, x − τ(c − Aᵀy)), x̄ = 2x⁺ − x, y⁺ = proj(y + σ(b �
 
 The step sizes *τ* and *σ* satisfy τσ‖A‖² ≈ 0.78 (0.81 with a 2% safety margin on the norm estimate). The primal weight is fixed at *ω* = ‖c‖/‖b‖. Before the iterations start, the solver applies 10 passes of **Ruiz scaling** (iterative equilibration of the rows and columns) [[7]](#ref7). It then estimates ‖A‖ by power iteration.
 
-Restarts use the three PDLP conditions, applied to a KKT score [[1]](#ref1), [[8]](#ref8). KKT residuals measure how far a point is from the Karush–Kuhn–Tucker optimality conditions. The conditions are sufficient decay (*β* = 0.2), necessary decay with no progress (*β* = 0.8) and an artificial restart (0.36). A restart goes to the better of the current iterate and the running average.
+Restarts use the three conditions of cuPDLP.jl, which adapts the PDLP restart scheme to a KKT score [[3]](#ref3), [[1]](#ref1), [[8]](#ref8). KKT residuals measure how far a point is from the Karush–Kuhn–Tucker optimality conditions. The conditions are sufficient decay (*β* = 0.2), necessary decay with no progress (*β* = 0.8) and an artificial restart (0.36). A restart goes to the better of the current iterate and the running average.
 
 Compared with PDLP, the solver does not have presolve, adaptive step sizes, primal-weight updates, feasibility polishing or infeasibility detection.
 
@@ -96,7 +98,7 @@ The CPU solver uses one thread. CPU/GPU ratios therefore compare against one cor
 
 ## 4. Results
 
-### 4.1 Accuracy: fp32 hits a floor, mixed does not
+### 4.1 Accuracy: fp32 stalls, mixed reaches 1e-8
 
 ![Worst relative KKT residual per instance and precision mode on the GPU](report/fig_accuracy_floor.png)
 

@@ -1,0 +1,573 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=2.5cm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{xcolor}
+\usepackage[colorlinks=true,linkcolor=blue!50!black,citecolor=blue!50!black,urlcolor=blue!50!black]{hyperref}
+\usepackage{caption}
+\usepackage{placeins}
+\usepackage[title]{appendix}
+\captionsetup{font=small,labelfont=bf,labelsep=period}
+\captionsetup[figure]{font={small,it},labelfont={small,it,bf},labelsep=period,justification=centering,skip=6pt}
+
+% Repository URL: must match the public GitHub repository name exactly.
+\newcommand{\repourl}{https://github.com/KireinaR/pdhg-precision}
+
+\title{Accuracy Limits of fp32 and Mixed Precision\\in Restarted PDHG for Linear Programming}
+\author{Ujaan Mukherjee\thanks{This work was done independently, outside coursework, and received no funding.}\\[2pt]
+\small Department of Computer Science and Engineering\\
+\small Institute of Engineering and Management, Kolkata, India\\
+\small \texttt{ujaanm.dev@gmail.com}}
+\date{}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+GPU solvers for linear programming (LP) based on the restarted primal-dual hybrid gradient method (PDHG) now offer single-precision and mixed-precision modes.
+We found few published measurements of the accuracy that these modes can reach.
+We implement one restarted PDHG solver in C++ and CUDA in three precision modes: fp64, fp32, and mixed (an fp32 matrix with fp64 vectors).
+Every run is graded in fp64 on the unscaled LP.
+We study four small LPs where fp64 reaches a relative KKT residual of $10^{-8}$, and repeat each run over 20 random row and column permutations.
+fp32 reaches $10^{-6}$ in only 8 and 15 of 20 runs on two instances.
+On these two instances its best residual is 10 to 150 times higher than the residual of the exact solution rounded to fp32.
+The failures therefore come from the iteration, not from fp32 storage.
+Its median final residual is also 16 and 66 times worse than its median best residual.
+At $10^{-8}$, fp32 storage alone gives the exact solution a residual near $2\times10^{-8}$ on three instances, so fp32 cannot be expected to reach $10^{-8}$ there.
+Mixed precision reaches $10^{-8}$ in every run but levels off between $3\times10^{-9}$ and $9\times10^{-9}$ on the unscaled LP.
+Grading the exact solution of the fp32-rounded LP predicts this level to three digits on two instances.
+On two instances with many optimal dual solutions, it overestimates the level by 2.5 to 7 times.
+An appendix reports cost per iteration on one large instance and a consumer GPU.
+The solver is simpler than production codes, and the accuracy results rest on four small instances.
+All code, data and logs are public.
+\end{abstract}
+
+\section{Introduction}
+
+First-order methods have become a practical way to solve large linear programs.
+PDLP~\cite{pdlp2021,pdlp2025} applies PDHG~\cite{chambolle2011} to the saddle-point form of an LP and adds preconditioning, adaptive restarts~\cite{applegate2023restarts} and other enhancements.
+Each PDHG iteration needs only two sparse matrix-vector products (SpMV) and a few vector operations, so the method maps well to GPUs~\cite{cupdlp2023,cupdlpx2025,luyang2025survey}.
+
+Because each iteration is bound mainly by memory traffic, lower precision is attractive.
+NVIDIA cuOpt has three PDLP precision modes: fp64, fp32 and mixed~\cite{cuopt}.
+The mixed mode stores the constraint matrix in fp32 and keeps the vectors and the arithmetic in fp64.
+Its documentation states that fp32 makes iterations about twice as fast on average but may need more of them~\cite{cuopt}.
+It also states that mixed precision has a limited effect on convergence.
+Liu and Kang report that a fixed fp32 PDHG ends with larger residuals than fp64 at strict tolerances on small LPs~\cite{liukang2026}.
+We found no study that measures where the fixed fp32 and mixed modes level off, or that predicts this level.
+
+This note reports such measurements for one simple restarted PDHG solver. It makes no claim of a new algorithm. Its contributions are:
+\begin{itemize}
+\item a comparison of the three precision modes in one implementation, graded in fp64 on the unscaled LP. Each run is repeated over 20 row and column permutations, so that results do not depend on one summation order;
+\item evidence that fp32 fails at $10^{-6}$ on two of the four instances for reasons other than fp32 storage. Its final iterate is often much worse than its best one;
+\item a simple way to predict the accuracy limit of each mode from an exact solution, and a comparison of the predictions with the measured floors;
+\item per-iteration costs on a consumer GPU, in an appendix;
+\item a public, reproducible code base with all raw results.
+\end{itemize}
+
+\section{Background and related work}
+
+PDHG was popularised in imaging by Chambolle and Pock, who proved its convergence~\cite{chambolle2011}.
+Applegate et al.\ showed that restarts give linear convergence on LP under sharpness conditions~\cite{applegate2023restarts}.
+PDLP combined restarts with diagonal preconditioning, presolve, adaptive step sizes and feasibility polishing~\cite{pdlp2021,pdlp2025}.
+cuPDLP.jl~\cite{cupdlp2023} moved this restarted-average scheme to GPUs.
+Lu and Yang then proposed restarted Halpern PDHG~\cite{halpern2024}, which cuPDLPx~\cite{cupdlpx2025} builds on; Lu and Yang survey this line of work~\cite{luyang2025survey}.
+NVIDIA cuOpt includes a GPU PDLP solver with the fp32 and mixed modes described above~\cite{cuopt}.
+Liu and Kang propose an adaptive mixed-precision PDHG that sets the precision of matrix blocks from an error budget~\cite{liukang2026}; their tests use 11 small Netlib LPs in Python on one CPU thread.
+Our solver uses the earlier restarted-average scheme, not the Halpern scheme.
+
+Mixed precision is well established in numerical linear algebra, mainly through iterative refinement, in which a low-precision solve is corrected with high-precision residuals~\cite{higham2022acta,haidar2020}.
+For LP, Gleixner, Steffy and Wolter showed that iterative refinement on a sequence of transformed LPs gives extended-precision solutions from a limited-precision solver~\cite{gleixner2012,gleixner2016}.
+That work is the closest prior art to the fp32-then-fp64 schedule that our results suggest.
+
+\section{Solver}
+
+\paragraph{Problem form.}
+We solve $\min\{c^\top x : A_E x = b_E,\ A_I x \ge b_I,\ x \ge 0\}$, with $A\in\mathbb{R}^{m\times n}$ stored in compressed sparse row (CSR) form.
+MPS files are converted to this form by shifting lower bounds, writing upper bounds as rows and splitting free variables.
+For every instance, HiGHS~\cite{highs2018} reports the same optimal objective on the original and the converted model (differences at most $4\times10^{-15}$).
+This conversion is simple but not ideal for a first-order method: extra rows and split variables can make the problem harder than it needs to be.
+
+\paragraph{Iteration.}
+With dual variable $y$ (sign-constrained on inequality rows), one PDHG iteration is
+\begin{align*}
+x^{+} &= \max\bigl(0,\ x - \tau(c - A^\top y)\bigr), & \bar x &= 2x^{+} - x,\\
+y^{+} &= \operatorname{proj}_{Y}\bigl(y + \sigma(b - A\bar x)\bigr),
+\end{align*}
+with $\tau = \eta/(\omega\lVert A\rVert)$, $\sigma = \eta\,\omega/\lVert A\rVert$, $\eta = 0.9$ and a fixed primal weight $\omega = \lVert c\rVert/\lVert b\rVert$, where $A$, $b$ and $c$ are the scaled data.
+$\lVert A\rVert$ is estimated by 300 power iterations on $A^\top A$ and multiplied by $1.02$, so $\tau\sigma\lVert A\rVert^2 \approx 0.78 < 1$.
+The data are equilibrated by 10 passes of Ruiz scaling~\cite{ruiz2001}.
+Step sizes do not adapt and the primal weight is not updated.
+
+\paragraph{Restarts.}
+The solver keeps a running average of the iterates since the last restart.
+Every 64 iterations it evaluates the current iterate and the average and takes the better one as the candidate.
+It restarts to the candidate under the three conditions of cuPDLP.jl~\cite{cupdlp2023}, which adapts the PDLP restart scheme~\cite{pdlp2025} to a KKT score.
+Our score is $\sqrt{r_P^2 + r_D^2 + r_G^2}$, with the residuals defined below.
+The conditions are sufficient decay ($\beta = 0.2$), necessary decay with no progress ($\beta = 0.8$), and an artificial restart.
+The artificial restart occurs when the iterations since the last restart reach $0.36$ of the iteration count.
+Our restart score uses the residuals of the unscaled problem.
+
+\paragraph{Precision modes.}
+Table~\ref{tab:modes} lists the three modes.
+In every mode, Ruiz scaling, the norm estimate and the running averages are computed in fp64.
+The scaled matrix is converted to the matrix type after scaling.
+
+\begin{table}[t]
+\centering\small
+\caption{Precision modes.}
+\label{tab:modes}
+\begin{tabular}{@{}llll@{}}
+\toprule
+Mode & Matrix values & Iterates and arithmetic & Running averages \\
+\midrule
+fp64  & fp64 & fp64 & fp64 \\
+mixed & fp32 & fp64 & fp64 \\
+fp32  & fp32 & fp32 & fp64 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Grading.}
+At each check the solver copies the point to the host and unscales it.
+It then grades the point in fp64 against the converted, unscaled data with
+\[
+r_P = \frac{\lVert (b - Ax)_{\pm}\rVert}{1+\lVert b\rVert},\quad
+r_D = \frac{\lVert (c - A^\top y)_{-}\rVert}{1+\lVert c\rVert},\quad
+r_G = \frac{\lvert c^\top x - b^\top y\rvert}{1+\lvert c^\top x\rvert+\lvert b^\top y\rvert}.
+\]
+Here $(\cdot)_{\pm}$ keeps every entry on equality rows and only shortfalls on inequality rows, and $(\cdot)_{-}$ keeps negative entries.
+A run converges when $\max(r_P, r_D, r_G) < \varepsilon$. We call this maximum the \emph{worst relative KKT residual}.
+The solver returns the point of the last check, not the best point seen; we report both.
+
+\paragraph{GPU implementation.}
+$A$ and an explicitly stored $A^\top$ are kept in CSR on the device, so the transpose product needs no atomic operations and results are repeatable.
+Products use a custom kernel that assigns $2^k \le 32$ threads to a row, chosen from the average row length; this lets the matrix and vector types differ.
+The primal and dual updates, including the running averages, are fused into one kernel each.
+
+\section{Experimental setup}
+
+\paragraph{Instances.}
+We use ten small LPs from the \texttt{check/instances} folder of the HiGHS repository: nine Netlib problems~\cite{netlib} and the HiGHS test model \textit{sctest} (Table~\ref{tab:instances}).
+We excluded eight other models that we converted from that folder: \textit{galenet}, \textit{gams10am}, \textit{forest6}, \textit{klein1}, \textit{bgetam}, \textit{vol1}, \textit{refinery} and \textit{gas11}.
+HiGHS reports them infeasible or unbounded, and the solver has no infeasibility detection.
+The large instance is \textit{rail4284} from the SuiteSparse Matrix Collection~\cite{suitesparse2011}, with $m = 4{,}284$, $n = 1{,}096{,}894$ and $11{,}284{,}032$ nonzeros.
+
+\begin{table}[t]
+\centering\small
+\caption{Small instances, ordered by number of nonzeros (dimensions after conversion).}
+\label{tab:instances}
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+Instance & $m$ & $n$ & nnz \\
+\midrule
+sctest & 10 & 6 & 29 \\
+israel & 174 & 142 & 2269 \\
+bandm & 305 & 472 & 2494 \\
+etamacro & 617 & 688 & 2626 \\
+standata & 479 & 1075 & 3151 \\
+scrs8 & 490 & 1169 & 3182 \\
+standmps & 587 & 1075 & 3799 \\
+shell & 903 & 1775 & 3923 \\
+stair & 444 & 473 & 3962 \\
+25fv47 & 821 & 1571 & 10400 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Runs.}
+Each small instance is run once per mode on the GPU at tolerances $10^{-4}$, $10^{-6}$ and $10^{-8}$ with a cap of 300{,}000 iterations.
+For the four instances where fp64 reaches $10^{-8}$, we also run 20 permuted copies on the CPU at $10^{-8}$.
+Each copy permutes the columns, and permutes the rows within the equality block and within the inequality block.
+The LP is unchanged, but every sum is formed in a different order.
+The permutation runs use the CPU build, so they vary the summation order but not the fused multiply-add contraction of the GPU build.
+The tolerance only stops the run; it does not change the trajectory.
+We therefore read convergence at $10^{-4}$ and $10^{-6}$ from the first check below that tolerance.
+Accuracy depends on the device only in fp32 runs: CPU and GPU runs give the same iteration counts on 87 of 90 configurations, and the three differences are fp32 runs (Section~\ref{sec:validation}).
+
+\paragraph{Hardware and timing.}
+GPU runs use an NVIDIA GeForce RTX~3050 Laptop GPU (4\,GB, compute capability 8.6) with CUDA~13.3 under Windows.
+CPU runs use one thread of an AMD Ryzen~7 7435HS (8 cores) on the same laptop.
+They run under Windows (MSVC~19.51) and in a Linux virtual machine (GCC).
+For the timing in Appendix~\ref{app:cost}, \textit{rail4284} is run on the GPU at $10^{-4}$.
+These runs use a cap of 200{,}000 iterations and check every 640 iterations; the CPU is timed over 640 iterations only.
+Iteration time excludes setup and convergence checks; on the GPU, the device is synchronised before each check so that queued work is counted as iteration time.
+Other applications were open during the GPU runs, and each timing was taken once.
+
+\section{Results}
+
+\subsection{Accuracy over permutations}
+
+Table~\ref{tab:ensemble} and Figure~\ref{fig:ensemble} summarise the permutation runs.
+fp64 and mixed precision reach $10^{-8}$ in all 20 permutations of every instance, with the same iteration count in every permutation.
+fp32 does not.
+It never reaches $10^{-8}$ on \textit{sctest}, \textit{standata} or \textit{standmps}, and reaches it in 12 of 20 runs on \textit{israel}.
+At $10^{-6}$, fp32 converges in only 8 of 20 runs on \textit{standata} and 15 of 20 on \textit{standmps}.
+On \textit{standata} and \textit{standmps}, the fp32 runs that converge at $10^{-6}$ need more iterations than fp64.
+On \textit{standmps}, the median over the 15 converging runs is 127{,}424, against 104{,}384 for fp64.
+On \textit{sctest} and \textit{israel} the counts are similar.
+
+The final fp32 residual is often much worse than the best one seen during the run.
+On \textit{standata} the median final residual is $2.3\times10^{-5}$ while the median best residual is $1.4\times10^{-6}$; on \textit{standmps} the medians are $3.4\times10^{-5}$ and $5.2\times10^{-7}$.
+A solver that returned the best point would do much better than these final values suggest.
+It would still not reach $10^{-8}$ on these three instances.
+Section~\ref{sec:predict} shows that the $10^{-8}$ results are expected from fp32 storage alone, while the $10^{-6}$ failures are not.
+
+\begin{table}[t]
+\centering\small
+\caption{Permutation runs on the CPU ($\varepsilon = 10^{-8}$, 300{,}000 iteration cap, 20 permutations). Columns 3--5 count runs that reach each tolerance. The last two columns give the median and range of the final and best worst relative KKT residual.}
+\label{tab:ensemble}
+\resizebox{\linewidth}{!}{%
+\begin{tabular}{@{}llccclll@{}}
+\toprule
+Instance & Mode & $10^{-4}$ & $10^{-6}$ & $10^{-8}$ & Final: median [range] & Best: median [range] \\
+\midrule
+sctest   & fp64  & 20 & 20 & 20 & $4.5\times10^{-9}$ & same \\
+         & mixed & 20 & 20 & 20 & $9.0\times10^{-9}$ & same \\
+         & fp32  & 20 & 20 & 0  & $1.1\times10^{-7}$ [$6.3\times10^{-8}$, $1.8\times10^{-7}$] & $5.8\times10^{-8}$ [$4.8\times10^{-8}$, $7.8\times10^{-8}$] \\
+\midrule
+israel   & fp64  & 20 & 20 & 20 & $8.3\times10^{-9}$ & same \\
+         & mixed & 20 & 20 & 20 & $9.9\times10^{-9}$ & same \\
+         & fp32  & 20 & 20 & 12 & $9.8\times10^{-9}$ [$8.4\times10^{-9}$, $1.9\times10^{-6}$] & $9.8\times10^{-9}$ [$8.4\times10^{-9}$, $1.3\times10^{-8}$] \\
+\midrule
+standata & fp64  & 20 & 20 & 20 & $9.9994\times10^{-9}$ & same \\
+         & mixed & 20 & 20 & 20 & $9.9994\times10^{-9}$ & same \\
+         & fp32  & 20 & 8  & 0  & $2.3\times10^{-5}$ [$5.5\times10^{-7}$, $5.9\times10^{-5}$] & $1.4\times10^{-6}$ [$2.7\times10^{-7}$, $2.2\times10^{-6}$] \\
+\midrule
+standmps & fp64  & 20 & 20 & 20 & $8.8\times10^{-9}$ & same \\
+         & mixed & 20 & 20 & 20 & $8.7\times10^{-9}$ & same \\
+         & fp32  & 20 & 15 & 0  & $3.4\times10^{-5}$ [$7.9\times10^{-7}$, $5.9\times10^{-5}$] & $5.2\times10^{-7}$ [$2.8\times10^{-7}$, $3.4\times10^{-6}$] \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{fig_ensemble.pdf}
+\caption{Final and best residual over 20 permutations per instance (CPU, $\varepsilon = 10^{-8}$).}
+\label{fig:ensemble}
+\end{figure}
+
+\subsection{All ten small instances}
+
+Table~\ref{tab:results} gives the single GPU runs on all ten instances.
+At $10^{-4}$ the three modes behave almost identically.
+Nine instances converge in at least one mode, and on seven of them all three modes need the same number of iterations; on \textit{scrs8}, fp32 fails where fp64 and mixed converge.
+Five instances (\textit{bandm}, \textit{etamacro}, \textit{scrs8}, \textit{stair}, \textit{25fv47}) do not reach $10^{-6}$ in any mode, and \textit{shell} ends at $1.3\times10^{-8}$ in fp64.
+We cannot tell whether a stronger solver would reach these tolerances, or how precision would behave if it did.
+
+\begin{table}[t]
+\centering\footnotesize
+\setlength{\tabcolsep}{3.5pt}
+\caption{Single GPU runs. A number is the iteration count at convergence; $\times$ with a value means not converged within 300{,}000 iterations, with the final worst relative KKT residual.}
+\label{tab:results}
+\begin{tabular}{@{}l|rrr|rrr|rrr@{}}
+\toprule
+ & \multicolumn{3}{c|}{$\varepsilon = 10^{-4}$} & \multicolumn{3}{c|}{$\varepsilon = 10^{-6}$} & \multicolumn{3}{c}{$\varepsilon = 10^{-8}$} \\
+Instance & fp64 & mixed & fp32 & fp64 & mixed & fp32 & fp64 & mixed & fp32 \\
+\midrule
+sctest & 192 & 192 & 192 & 384 & 384 & 384 & 448 & 512 & $\times$\,8.8e-8 \\
+israel & 20096 & 20096 & 20096 & 56320 & 56320 & 56128 & 60992 & 61184 & 73920 \\
+bandm & 31936 & 31936 & 31936 & $\times$\,1.1e-5 & $\times$\,1.1e-5 & $\times$\,1.2e-5 & $\times$\,1.1e-5 & $\times$\,1.1e-5 & $\times$\,1.2e-5 \\
+etamacro & 7872 & 7872 & 6976 & $\times$\,1.2e-5 & $\times$\,1.2e-5 & $\times$\,4.7e-5 & $\times$\,1.2e-5 & $\times$\,1.2e-5 & $\times$\,4.7e-5 \\
+standata & 14016 & 14016 & 14016 & 24576 & 24576 & $\times$\,2.8e-5 & 30784 & 30784 & $\times$\,2.8e-5 \\
+scrs8 & 256128 & 255936 & $\times$\,4.4e-4 & $\times$\,4.0e-4 & $\times$\,4.0e-4 & $\times$\,4.4e-4 & $\times$\,4.0e-4 & $\times$\,4.0e-4 & $\times$\,4.4e-4 \\
+standmps & 15808 & 15808 & 15808 & 104384 & 104384 & 128576 & 117184 & 116736 & $\times$\,5.2e-5 \\
+shell & 19520 & 19520 & 19520 & 294208 & 294208 & 293248 & $\times$\,1.3e-8 & $\times$\,1.3e-8 & $\times$\,4.2e-7 \\
+stair & $\times$\,4.9e-4 & $\times$\,4.9e-4 & $\times$\,4.8e-4 & $\times$\,4.9e-4 & $\times$\,4.9e-4 & $\times$\,4.8e-4 & $\times$\,4.9e-4 & $\times$\,4.9e-4 & $\times$\,4.8e-4 \\
+25fv47 & 40064 & 40064 & 40064 & $\times$\,4.7e-6 & $\times$\,4.7e-6 & $\times$\,4.6e-6 & $\times$\,4.7e-6 & $\times$\,4.7e-6 & $\times$\,4.6e-6 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Predicting the accuracy limits}
+\label{sec:predict}
+
+Both low-precision modes have a natural accuracy limit, which can be estimated before running PDHG.
+We solve each LP with HiGHS to optimality and grade the exact solution with the same fp64 grader as the solver.
+On the original LP this gives residuals below $2\times10^{-16}$.
+We then make two estimates.
+
+\emph{fp32 storage.} fp32 mode stores the scaled iterates in fp32.
+We scale the exact solution, round $x$ and $y$ to fp32, unscale them and grade the result.
+This estimates the error that fp32 storage adds before any iteration error.
+It is not a strict bound, because another fp32 point may have a smaller residual.
+
+\emph{Mixed precision.} Mixed mode uses the scaled matrix rounded to fp32, but it is graded against the exact matrix.
+We solve, with HiGHS, the LP with this rounded matrix and grade its solution against the original LP.
+
+Standata and standmps have many optimal dual solutions: the simplex and interior-point solutions from HiGHS differ by 48--69\% in $y$ and by 2--4\% in $x$.
+On israel the two solutions differ by 3\% in $x$ but agree in $y$.
+We therefore compute each estimate from both solutions.
+Table~\ref{tab:predict} compares the estimates with the measured values.
+
+\begin{table}[t]
+\centering\small
+\caption{Predicted and measured accuracy limits on the unscaled LP. The fp32 storage limit is the residual of the exact solution rounded to fp32; the fp32 best values are from Table~\ref{tab:ensemble}. The mixed prediction is the residual of the exact solution of the fp32-rounded LP; where two values are given, they come from the simplex and interior-point solutions. The measured mixed level is the range of the worst residual over the second half of the unpermuted runs with $\varepsilon = 10^{-13}$.}
+\label{tab:predict}
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+ & \multicolumn{2}{c}{fp32} & \multicolumn{2}{c}{mixed} \\
+Instance & storage limit & best seen: median [range] & predicted & measured level \\
+\midrule
+sctest   & $2.2\times10^{-8}$ & $5.8\times10^{-8}$ [$4.8\times10^{-8}$, $7.8\times10^{-8}$] & $8.90\times10^{-9}$ & $8.90\times10^{-9}$ \\
+israel   & $6.1$--$6.3\times10^{-9}$ & $9.8\times10^{-9}$ [$8.4\times10^{-9}$, $1.3\times10^{-8}$] & $7.45\times10^{-9}$ & $7.45\times10^{-9}$ \\
+standata & $2.5\times10^{-8}$ & $1.4\times10^{-6}$ [$2.7\times10^{-7}$, $2.2\times10^{-6}$] & $1.7$--$2.1\times10^{-8}$ & $3.0\times10^{-9}$ \\
+standmps & $2.3$--$2.4\times10^{-8}$ & $5.2\times10^{-7}$ [$2.8\times10^{-7}$, $3.4\times10^{-6}$] & $1.9$--$2.2\times10^{-8}$ & $7.5$--$7.8\times10^{-9}$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{fp32.}
+On sctest, standata and standmps, fp32 storage alone gives the exact solution a residual above $10^{-8}$.
+fp32 therefore cannot be expected to reach $10^{-8}$ on these instances, and it never does.
+On israel the storage limit is about $6\times10^{-9}$, just below the target, and fp32 reaches $10^{-8}$ in 12 of 20 runs.
+The storage limit does not explain the $10^{-6}$ results.
+On standata and standmps the best fp32 residuals are 10 to 150 times higher than the storage limit.
+The iteration itself fails to get close to the solution.
+
+\paragraph{Mixed precision.}
+With $\varepsilon = 10^{-13}$, fp64 reaches $4\times10^{-14}$ to $8\times10^{-14}$, while mixed precision levels off and does not improve until the cap (Figure~\ref{fig:history}).
+On sctest and israel the prediction matches the measured level to three digits.
+On standata and standmps it overestimates the level by 2.5 to 7 times.
+Because these LPs have many optimal dual solutions, PDHG may converge to a different optimal point of the rounded LP than the two that HiGHS returns; we did not test this.
+On these two instances the prediction was an upper estimate.
+The mixed-precision floor lies just below $10^{-8}$ on all four instances, so mixed precision passes $10^{-8}$ here with little margin.
+On standata, fp64 and mixed both end at $9.9994\times10^{-9}$ at $10^{-8}$.
+Their primal and dual residuals and their objectives differ.
+Both runs stop at the same check, where the gap term is the largest and is nearly equal in both.
+
+\paragraph{A consistency check.}
+We also wrote out the Ruiz-scaled LP and ran the solver on it, with its own scaling turned off, in two versions: with the scaled matrix exact, and with the scaled matrix pre-rounded to fp32.
+With the exact matrix, mixed precision again levels off, between $1.7\times10^{-9}$ and $1.1\times10^{-8}$ on the scaled LP.
+With the pre-rounded matrix, mixed precision gives exactly the fp64 result.
+This holds by construction, because converting an fp32-representable value to fp64 is exact and all products and sums are formed in fp64.
+The check confirms that the mixed-precision floor comes from the rounded matrix and not from a fault in the implementation.
+On israel the pre-rounded matrix also slows fp64: it stops at $5.1\times10^{-11}$ at the cap instead of reaching $10^{-13}$.
+Rounding the matrix therefore changes how the problem converges as well as where its solution lies.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{fig_history.pdf}
+\caption{Residual history on the CPU. fp64 and mixed use $\varepsilon = 10^{-13}$; fp32 runs to the cap.}
+\label{fig:history}
+\end{figure}
+
+\subsection{The behaviour of fp32}
+
+Figure~\ref{fig:history} shows two fp32 patterns.
+On \textit{standata} the residual reaches a minimum of $1.9\times10^{-6}$ near iteration 23{,}000 and then rises to $2.45\times10^{-5}$.
+It stays at that value, to three digits, from iteration 50{,}000 to 300{,}000.
+On \textit{standmps} it reaches $3.6\times10^{-7}$ near iteration 128{,}800 and then rises steadily, to $4.1\times10^{-5}$ at the cap.
+We have not determined the mechanism, and we offer two hypotheses that we did not test.
+First, updates of the form $\tau(c - A^\top y)$ may become smaller than the fp32 spacing of the iterates.
+The iterates would then stop changing at a point that is not optimal.
+This would explain the plateau on \textit{standata}, but not the steady rise on \textit{standmps}.
+Second, a restart to the running average copies an fp64 point back into fp32 iterates, which may move the iterate to a worse point.
+Logging the update sizes and the restart events would separate these.
+
+\subsection{Validation and reproducibility}
+\label{sec:validation}
+
+We compare the fp64 objective $f$ with the HiGHS optimum $f^*$ by the relative difference $|f - f^*|/(1 + |f^*|)$.
+Where the fp64 solver converges at $10^{-6}$, this difference is $3.2\times10^{-8}$ (\textit{sctest}), $3.4\times10^{-7}$ (\textit{standmps}), $6.6\times10^{-7}$ (\textit{standata}), $7.0\times10^{-7}$ (\textit{israel}) and $1.0\times10^{-6}$ (\textit{shell}).
+At $10^{-4}$ the difference can reach $3.7\times10^{-3}$ (\textit{scrs8}), a reminder that a $10^{-4}$ relative KKT residual is a loose target.
+The CPU build gives identical iteration counts, restarts, residuals and objectives under Linux/GCC and Windows/MSVC on all 90 small-instance runs.
+The CPU and GPU builds give identical iteration counts and convergence decisions on 87 of 90 runs.
+They give identical objectives, to the 12 significant digits logged, on all 60 fp64 and mixed runs.
+The three differences are fp32 runs, where the summation order and the GPU's fused multiply-add contraction differ.
+
+\section{Limitations}
+
+The solver is far from PDLP: it has no presolve, adaptive step sizes, primal-weight updates or infeasibility detection, and it handles bounds and free variables by reformulation.
+Half of the small instances do not reach $10^{-6}$ in any mode.
+The results may therefore not carry over to production solvers such as cuOpt or cuPDLPx.
+The accuracy results rest on four small instances, although each is repeated over 20 permutations.
+The permutation runs use the CPU build and do not vary the GPU's fused multiply-add contraction.
+The mixed-precision prediction depends on which optimal point is graded when the optimal solution is not unique, and it overestimated the level on two instances.
+The mechanism behind the fp32 behaviour is not determined.
+The timing in Appendix~\ref{app:cost} uses one consumer GPU, a single CPU thread as baseline and one large instance that no mode solves to $10^{-4}$; it is a single run per mode, with other applications open and no profiling.
+A fourth mode, with an fp64 matrix and fp32 vectors, would separate the effects of matrix and vector precision further; we did not implement it.
+
+\section{Conclusion}
+
+In this restarted PDHG solver, fp32 does not reach $10^{-8}$ on three of the four instances, as fp32 storage alone predicts.
+It also fails at $10^{-6}$ on two instances, at residuals 10 to 150 times above what fp32 storage allows.
+Its final iterate can be much worse than its best one.
+Mixed precision reaches $10^{-8}$, but it levels off just below that level.
+Grading the exact solution of the rounded LP predicts this level to three digits on two instances.
+On the two instances with many optimal dual solutions, it overestimates the level.
+Such estimates are cheap, so a user can check before a long run whether a precision mode can meet a target tolerance.
+The results suggest a schedule that runs fp32 while it makes progress and then switches to fp64 for the final digits.
+This is similar to iterative refinement for LP~\cite{gleixner2016}.
+Testing such a schedule, and the precision modes of production solvers, on larger instances is future work.
+
+\FloatBarrier
+\begin{appendices}
+\section{Cost per iteration}
+\label{app:cost}
+
+Figure~\ref{fig:time} shows time per iteration against the number of nonzeros.
+In the $\varepsilon = 10^{-8}$ runs on the ten small instances, the GPU takes $0.033$ to $0.046$\,ms per iteration, independent of size, while one CPU core takes $0.00006$ to $0.016$\,ms.
+At this size the GPU time is likely dominated by kernel-launch and synchronisation overhead; we did not profile it.
+The default Windows display-driver mode can add to this overhead, so these GPU times are likely pessimistic.
+Instances between $10^4$ and $10^7$ nonzeros, which would locate the crossover, are missing from this study.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.72\linewidth]{fig_time.pdf}
+\caption{Time per iteration against nonzeros. Hollow markers: one CPU core; filled markers: GPU.}
+\label{fig:time}
+\end{figure}
+
+Table~\ref{tab:rail} gives the results for \textit{rail4284}.
+On the GPU, fp32 is $1.55\times$ faster per iteration than fp64.
+This is less than the average factor of two that cuOpt reports for its fp32 mode~\cite{cuopt}.
+Mixed precision costs the same as fp64 per iteration.
+Storing the matrix values in fp32 reduces the stored matrix ($A$ and $A^\top$) from 275\,MB to 185\,MB; the 32-bit column indices do not shrink, and the vector gathers and the arithmetic remain in fp64.
+Dividing the matrix bytes by the time per iteration gives 59\,GB/s in fp64 and 62\,GB/s in fp32.
+These figures count matrix traffic only, not the vector gathers and updates.
+We did not profile the kernels, so ``mixed precision is not faster'' may reflect the efficiency of our kernels as much as the precision.
+Against one CPU core in the same precision, the GPU is $7.9\times$ faster in fp32 and $6.7\times$ faster in fp64; this is a single-thread baseline on an 8-core CPU, not a comparison with a parallel CPU solver.
+
+For \textit{rail4284} every scaled matrix value is exactly representable in fp32, so mixed precision is numerically identical to fp64 there.
+This explains why their final residuals and objectives agree to all logged digits.
+No mode reaches $10^{-4}$ within 200{,}000 iterations; all three end with 18 restarts and a worst relative KKT residual of $3.6\times10^{-3}$.
+These timings therefore come from a different instance than the accuracy results, and we do not measure time to a tolerance.
+
+\begin{table}[t]
+\centering\small
+\caption{\textit{rail4284} ($m = 4{,}284$, $n = 1{,}096{,}894$, 11.3\,M nonzeros), $\varepsilon = 10^{-4}$.}
+\label{tab:rail}
+\begin{tabular}{@{}llrrr@{}}
+\toprule
+Device & Mode & Iterations & ms / iteration & Final residual \\
+\midrule
+GPU & fp32  & 200{,}000 & 3.00  & $3.6\times10^{-3}$ \\
+GPU & mixed & 200{,}000 & 4.65  & $3.6\times10^{-3}$ \\
+GPU & fp64  & 200{,}000 & 4.66  & $3.6\times10^{-3}$ \\
+CPU, 1 thread & fp32 & 640 (timing only) & 23.66 & -- \\
+CPU, 1 thread & fp64 & 640 (timing only) & 31.28 & -- \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\end{appendices}
+
+\section*{Code and data availability}
+The source code, converted instances, raw results, logs and the scripts for the permutation and floor experiments are available at \url{\repourl}.
+
+\section*{Use of AI tools}
+The code and text were drafted with the help of Claude (Anthropic).
+The author ran all experiments, checked every result and reference, and is responsible for the content.
+
+\begin{thebibliography}{99}\small
+
+\bibitem{pdlp2021}
+D.~Applegate, M.~D{\'\i}az, O.~Hinder, H.~Lu, M.~Lubin, B.~O'Donoghue, and W.~Schudy.
+Practical large-scale linear programming using primal-dual hybrid gradient.
+In \emph{Advances in Neural Information Processing Systems 34 (NeurIPS 2021)}, 2021.
+\href{https://arxiv.org/abs/2106.04756}{arXiv:2106.04756}.
+
+\bibitem{pdlp2025}
+D.~Applegate, M.~D{\'\i}az, O.~Hinder, H.~Lu, M.~Lubin, B.~O'Donoghue, and W.~Schudy.
+PDLP: A practical first-order method for large-scale linear programming.
+\href{https://arxiv.org/abs/2501.07018}{arXiv:2501.07018}, 2025.
+
+\bibitem{applegate2023restarts}
+D.~Applegate, O.~Hinder, H.~Lu, and M.~Lubin.
+Faster first-order primal-dual methods for linear programming using restarts and sharpness.
+\emph{Mathematical Programming}, 201(1):133--184, 2023.
+\href{https://doi.org/10.1007/s10107-022-01901-9}{doi:10.1007/s10107-022-01901-9}.
+
+\bibitem{chambolle2011}
+A.~Chambolle and T.~Pock.
+A first-order primal-dual algorithm for convex problems with applications to imaging.
+\emph{Journal of Mathematical Imaging and Vision}, 40(1):120--145, 2011.
+\href{https://doi.org/10.1007/s10851-010-0251-1}{doi:10.1007/s10851-010-0251-1}.
+
+\bibitem{cupdlp2023}
+H.~Lu and J.~Yang.
+cuPDLP.jl: A GPU implementation of restarted primal-dual hybrid gradient for linear programming in Julia.
+\href{https://arxiv.org/abs/2311.12180}{arXiv:2311.12180}, 2023.
+
+\bibitem{cupdlpx2025}
+H.~Lu, Z.~Peng, and J.~Yang.
+cuPDLPx: A further enhanced GPU-based first-order solver for linear programming.
+\href{https://arxiv.org/abs/2507.14051}{arXiv:2507.14051}, 2025.
+
+\bibitem{luyang2025survey}
+H.~Lu and J.~Yang.
+An overview of GPU-based first-order methods for linear programming and extensions.
+\href{https://arxiv.org/abs/2506.02174}{arXiv:2506.02174}, 2025.
+
+\bibitem{cuopt}
+NVIDIA.
+cuOpt user guide, version 26.04: LP/QP features and LP, QP, and MILP settings.
+\url{https://docs.nvidia.com/cuopt/user-guide/latest/lp-qp-features.html}, accessed November 2026.
+
+\bibitem{higham2022acta}
+N.~J. Higham and T.~Mary.
+Mixed precision algorithms in numerical linear algebra.
+\emph{Acta Numerica}, 31:347--414, 2022.
+\href{https://doi.org/10.1017/S0962492922000022}{doi:10.1017/S0962492922000022}.
+
+\bibitem{haidar2020}
+A.~Haidar, H.~Bayraktar, S.~Tomov, J.~Dongarra, and N.~J. Higham.
+Mixed-precision iterative refinement using tensor cores on GPUs to accelerate solution of linear systems.
+\emph{Proceedings of the Royal Society A}, 476(2243):20200110, 2020.
+\href{https://doi.org/10.1098/rspa.2020.0110}{doi:10.1098/rspa.2020.0110}.
+
+\bibitem{highs2018}
+Q.~Huangfu and J.~A.~J. Hall.
+Parallelizing the dual revised simplex method.
+\emph{Mathematical Programming Computation}, 10(1):119--142, 2018.
+\href{https://doi.org/10.1007/s12532-017-0130-5}{doi:10.1007/s12532-017-0130-5}.
+
+\bibitem{ruiz2001}
+D.~Ruiz.
+A scaling algorithm to equilibrate both rows and columns norms in matrices.
+Technical Report RAL-TR-2001-034, Rutherford Appleton Laboratory, 2001.
+
+\bibitem{netlib}
+D.~M. Gay.
+Electronic mail distribution of linear programming test problems.
+\emph{Mathematical Programming Society COAL Newsletter}, 13:10--12, 1985.
+Data: \url{https://www.netlib.org/lp/data/}.
+
+\bibitem{suitesparse2011}
+T.~A. Davis and Y.~Hu.
+The University of Florida sparse matrix collection.
+\emph{ACM Transactions on Mathematical Software}, 38(1):1:1--1:25, 2011.
+\href{https://doi.org/10.1145/2049662.2049663}{doi:10.1145/2049662.2049663}.
+
+\bibitem{liukang2026}
+Z.~Liu and W.~Kang.
+Error-budget-driven adaptive mixed-precision primal--dual optimization for large-scale sparse linear programming.
+\emph{Mathematics}, 14(23):4287, 2026.
+\href{https://doi.org/10.3390/math14234287}{doi:10.3390/math14234287}.
+
+\bibitem{halpern2024}
+H.~Lu and J.~Yang.
+Restarted Halpern PDHG for linear programming.
+\href{https://arxiv.org/abs/2407.16144}{arXiv:2407.16144}, 2024.
+
+\bibitem{gleixner2012}
+A.~M. Gleixner, D.~E. Steffy, and K.~Wolter.
+Improving the accuracy of linear programming solvers with iterative refinement.
+In \emph{Proceedings of the 37th International Symposium on Symbolic and Algebraic Computation (ISSAC '12)}, pages 187--194, 2012.
+\href{https://doi.org/10.1145/2442829.2442858}{doi:10.1145/2442829.2442858}.
+
+\bibitem{gleixner2016}
+A.~M. Gleixner, D.~E. Steffy, and K.~Wolter.
+Iterative refinement for linear programming.
+\emph{INFORMS Journal on Computing}, 2016.
+\href{https://doi.org/10.1287/ijoc.2016.0692}{doi:10.1287/ijoc.2016.0692}.
+
+\end{thebibliography}
+
+
+\end{document}

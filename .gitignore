@@ -4,3 +4,5 @@ __pycache__/
 data/rail4284.bin
 bench/logs/*.stale.txt
 bench/cpu_results.csv
+arxiv-submission/
+!paper/exp/raw_results.tar.gz

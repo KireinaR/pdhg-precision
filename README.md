@@ -2,21 +2,23 @@
 
 A C++17/CUDA linear programming (LP) solver that I use to measure how precision changes the accuracy and speed of restarted PDHG (primal-dual hybrid gradient).
 
+**Paper:** [Accuracy Limits of fp32 and Mixed Precision in Restarted PDHG for Linear Programming](paper/main.pdf). The paper is the current, full study. The arXiv link will follow.
+
 ## Key results
 
 I measured these results on an NVIDIA GeForce RTX 3050 Laptop GPU and an AMD Ryzen 7 7435HS. The CPU solver is single-threaded. Each tolerance applies to the worst relative KKT residual. KKT residuals measure how far a point is from the Karush–Kuhn–Tucker optimality conditions.
 
 | Topic | Result |
 |---|---|
-| Accuracy | At a tolerance of 1e-8, fp32 stalled on 3 of the 4 [Netlib](https://www.netlib.org/lp/) instances where fp64 reached it [[1]](#ref1). fp32 stalled at 9e-8, 3e-5 and 5e-5. **Mixed precision (fp32 matrix, fp64 vectors) reached 1e-8 on all four.** On the fourth instance, fp32 reached 1e-8 on the GPU but stalled near 9e-7 on the CPU. That result depends on summation order. |
+| fp32 accuracy | I repeated each run over 20 row and column permutations on the 4 small instances where fp64 reaches 1e-8 [[1]](#ref1). **fp32 reached 1e-6 in only 8 and 15 of 20 runs on two instances.** Its best residual there was 10–150× above the residual of the exact solution rounded to fp32, so the failures come from the iteration, not from fp32 storage. At 1e-8, fp32 storage alone puts the exact solution near 2e-8 on three instances, so fp32 is not expected to reach 1e-8 there, and it never did. |
 | Speed on *rail4284* | On [*rail4284*](https://sparse.tamu.edu/Mittelmann/rail4284) (11.3 M nonzeros), the GPU was 7.9× faster than one CPU core in fp32 and 6.7× faster in fp64. On the GPU, fp32 was 1.55× faster than fp64. |
 | Small instances | On every Netlib instance (≤ 10,400 nonzeros), the GPU was slower than the CPU. |
-| Mixed precision | Mixed precision is not faster on this GPU. It matched fp64 in accuracy and also in speed, because the arithmetic stays in double. |
+| Mixed precision | Mixed precision (fp32 matrix, fp64 vectors) reached 1e-8 in every run, but it levels off at 3e-9 to 9e-9. Grading the exact solution of the fp32-rounded LP predicts this level to three digits on two instances. On the two instances with many optimal dual solutions, it overestimates the level 2.5–7×. On this GPU, mixed precision is not faster than fp64. |
 | Validation | Converted instances give the same [HiGHS](https://highs.dev/) optimum as the original instances [[2]](#ref2). Converged fp64 runs matched the HiGHS objective to about 1e-6 at tolerance 1e-6. CPU and GPU gave identical iteration counts on 87 of 90 small-instance runs. The 3 differences are all fp32. |
 
 Table 1. Key results.
 
-[REPORT.md](REPORT.md) gives the full study, with the method, figures and limitations.
+The [paper](paper/main.pdf) gives the full study, with the method, figures and limitations. [REPORT.md](REPORT.md) is the original project report, and the paper supersedes it.
 
 ## Scope
 
@@ -94,6 +96,8 @@ Table 3. Exit codes.
 
 4. Use [`tools/convert_mps.py`](tools/convert_mps.py) to convert MPS files and [`tools/validate_vs_highs.py`](tools/validate_vs_highs.py) to check them against HiGHS. The check needs [`highspy`](https://pypi.org/project/highspy/). The results are in [`bench/validation_highs_fp64_tol1e-6.csv`](bench/validation_highs_fp64_tol1e-6.csv). The Netlib MPS files come from the `check/instances` folder of the HiGHS repository.
 
+5. Reproduce the paper's permutation runs and accuracy predictions with the scripts in [`paper/exp/`](paper/exp). [`paper/exp/README.md`](paper/exp/README.md) gives the commands. The prediction script needs [`highspy`](https://pypi.org/project/highspy/).
+
 [`bench/vm_cpu_results.csv`](bench/vm_cpu_results.csv) holds the same CPU benchmark on Linux/GCC, with identical results. [`bench/vm_cpu_results_v1_old_restart.csv`](bench/vm_cpu_results_v1_old_restart.csv) holds an earlier run with a weaker restart rule. I keep it because REPORT.md explains why the rule changed.
 
 ## Repository layout
@@ -107,8 +111,10 @@ Table 3. Exit codes.
 | [`tests/test_core.cpp`](tests/test_core.cpp) | Tests of SpMV (sparse matrix-vector product) against a hand-worked example, and the adjoint test ⟨Ax, y⟩ = ⟨x, Aᵀy⟩. Tests of Ruiz scaling, the norm estimate and a small LP end to end. |
 | [`tools/`](tools) | Instance converters, the benchmark runner, the HiGHS check and the plot script. |
 | [`bench/`](bench) | Benchmark results (CSV) and run logs (`bench/logs/`). |
-| [`report/`](report) | Figures and `report/tables.md`. |
-| `REPORT.md` | The full study. |
+| [`paper/`](paper) | The paper (`main.tex`, `main.pdf`), its figures and figure scripts. |
+| [`paper/exp/`](paper/exp) | Scripts and raw results for the permutation runs and the accuracy predictions. |
+| [`report/`](report) | Figures and `report/tables.md` for the original report. |
+| `REPORT.md` | The original project report, superseded by the paper. |
 
 Table 4. Repository layout.
 

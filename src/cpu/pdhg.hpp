@@ -26,7 +26,7 @@ struct Options {
     double tol = 1e-4;       // relative KKT tolerance (all three residuals)
     long max_iter = 200000;
     int check_every = 64;    // iterations between convergence/restart checks
-    // Restart rule (same three conditions and defaults as PDLP, applied to the KKT score):
+    // Restart rule (same three conditions and defaults as cuPDLP.jl, which applies PDLP's scheme to a KKT score):
     // the candidate is the better of the current iterate and the running average; restart to it if
     //   (1) score <= beta * score at last restart                      (sufficient decay), or
     //   (2) score <= beta_necessary * last AND score got worse since the previous check (stalled), or
